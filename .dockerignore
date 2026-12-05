@@ -1,0 +1,8 @@
+# Lo que NO entra en la imagen
+.git
+.env
+__pycache__/
+*.pyc
+venv/
+.venv/
+README.md

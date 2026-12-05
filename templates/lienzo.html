@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lienzo {{ equipo }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='estilo.css') }}">
+  <style>:root { --equipo: {{ color }}; }</style>
+</head>
+<body>
+  <header>
+    <h1>Lienzo <span>{{ equipo }}</span></h1>
+    <nav>
+      <a class="activo" href="/">Lienzo</a>
+      <a href="/rayosx">Rayos X</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="marco"><canvas id="lienzo"></canvas></div>
+    <div class="paleta" id="paleta"></div>
+    <div class="datos">
+      <span>Pinceladas: <b id="pinceladas">0</b></span>
+      <span>Contenedor vivo desde hace <b id="vivo">-</b></span>
+      <span id="estado">Conectando…</span>
+    </div>
+  </main>
+
+  <script>
+    const ANCHO = {{ ancho }}, ALTO = {{ alto }}, PALETA = {{ paleta | tojson }};
+    const TAM = 20;  // píxeles de pantalla por casilla (luego el CSS escala)
+    const lienzo = document.getElementById("lienzo");
+    const ctx = lienzo.getContext("2d");
+    lienzo.width = ANCHO * TAM;
+    lienzo.height = ALTO * TAM;
+
+    let pixeles = new Uint8Array(ANCHO * ALTO);
+    let version = -1, color = 5, ultimo = null;
+
+    // Paleta
+    const caja = document.getElementById("paleta");
+    PALETA.forEach((hex, i) => {
+      const b = document.createElement("button");
+      b.style.background = hex;
+      b.title = hex;
+      if (i === color) b.classList.add("elegido");
+      b.onclick = () => {
+        color = i;
+        caja.querySelectorAll("button").forEach(x => x.classList.remove("elegido"));
+        b.classList.add("elegido");
+      };
+      caja.appendChild(b);
+    });
+
+    function dibujar() {
+      for (let y = 0; y < ALTO; y++)
+        for (let x = 0; x < ANCHO; x++) {
+          ctx.fillStyle = PALETA[pixeles[y * ANCHO + x]];
+          ctx.fillRect(x * TAM, y * TAM, TAM, TAM);
+        }
+      ctx.strokeStyle = "rgba(0,0,0,0.06)";
+      ctx.beginPath();
+      for (let x = 0; x <= ANCHO; x++) { ctx.moveTo(x * TAM, 0); ctx.lineTo(x * TAM, ALTO * TAM); }
+      for (let y = 0; y <= ALTO; y++) { ctx.moveTo(0, y * TAM); ctx.lineTo(ANCHO * TAM, y * TAM); }
+      ctx.stroke();
+    }
+
+    function tiempo(s) {
+      if (s < 60) return s + " s";
+      if (s < 3600) return Math.floor(s / 60) + " min";
+      return Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min";
+    }
+
+    async function actualizar() {
+      try {
+        const r = await fetch("/api/lienzo", { cache: "no-store" });
+        const d = await r.json();
+        document.getElementById("pinceladas").textContent = d.pinceladas;
+        document.getElementById("vivo").textContent = tiempo(d.vivo_desde);
+        document.getElementById("estado").textContent = "En directo";
+        if (d.version !== version) {
+          version = d.version;
+          for (let i = 0; i < pixeles.length; i++)
+            pixeles[i] = parseInt(d.pixeles.substr(i * 2, 2), 16);
+          dibujar();
+        }
+      } catch (e) {
+        document.getElementById("estado").textContent = "Sin conexión con el servidor…";
+      }
+    }
+
+    function casilla(ev) {
+      const r = lienzo.getBoundingClientRect();
+      return [Math.floor((ev.clientX - r.left) / r.width * ANCHO),
+              Math.floor((ev.clientY - r.top) / r.height * ALTO)];
+    }
+
+    function pintar(ev) {
+      const [x, y] = casilla(ev);
+      if (x < 0 || y < 0 || x >= ANCHO || y >= ALTO) return;
+      const clave = x + "," + y;
+      if (clave === ultimo) return;
+      ultimo = clave;
+      pixeles[y * ANCHO + x] = color;  // se ve al instante; el servidor manda
+      dibujar();
+      fetch("/api/pixel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ x, y, c: color }),
+      });
+    }
+
+    lienzo.addEventListener("pointerdown", ev => { lienzo.setPointerCapture(ev.pointerId); ultimo = null; pintar(ev); });
+    lienzo.addEventListener("pointermove", ev => { if (ev.buttons) pintar(ev); });
+
+    dibujar();
+    actualizar();
+    setInterval(actualizar, 1000);
+  </script>
+</body>
+</html>

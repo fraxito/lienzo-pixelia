@@ -1,0 +1,6 @@
+# Lo que NO sube a GitHub
+.env
+__pycache__/
+*.pyc
+venv/
+.venv/

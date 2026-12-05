@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rayos X · {{ equipo }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='estilo.css') }}">
+  <style>:root { --equipo: {{ color }}; }</style>
+</head>
+<body>
+  <header>
+    <h1>Rayos X <span>{{ equipo }}</span></h1>
+    <nav>
+      <a href="/">Lienzo</a>
+      <a class="activo" href="/rayosx">Rayos X</a>
+    </nav>
+  </header>
+
+  <main>
+    <p style="color:var(--suave);margin-top:0">Lo que ve este programa desde dentro de su contenedor. Se actualiza cada 2 segundos.</p>
+    <div class="rejilla">
+      <div class="tarjeta"><h3>¿Dónde corro?</h3><div class="valor" id="donde">-</div><div class="nota" id="url"></div></div>
+      <div class="tarjeta"><h3>Nombre de la máquina</h3><div class="valor" id="hostname">-</div><div class="nota">En Docker es el ID del contenedor (namespace UTS)</div></div>
+      <div class="tarjeta"><h3>Mi PID · el de mi padre</h3><div class="valor" id="pid">-</div><div class="nota">Namespace PID: dentro, la numeración empieza en 1</div></div>
+      <div class="tarjeta"><h3>Núcleo</h3><div class="valor" id="nucleo">-</div><div class="nota">¿El de la imagen o el del anfitrión?</div></div>
+      <div class="tarjeta"><h3>Distribución</h3><div class="valor" id="distro">-</div><div class="nota" id="python"></div></div>
+      <div class="tarjeta"><h3>Usuario (UID)</h3><div class="valor" id="uid">-</div><div class="nota">0 significa root… dentro del contenedor</div></div>
+      <div class="tarjeta"><h3>CPU</h3><div class="valor" id="cpu">-</div><div class="nota">Las que veo frente a las que me deja usar el cgroup</div></div>
+      <div class="tarjeta"><h3>Versión desplegada</h3><div class="valor" id="commit">-</div><div class="nota" id="puerto"></div></div>
+
+      <div class="tarjeta ancha">
+        <h3>Memoria del cgroup</h3>
+        <div class="valor" id="memoria">-</div>
+        <canvas id="grafica"></canvas>
+        <div class="nota">Uso del grupo de control (línea azul) frente a su límite (línea roja). Si la azul toca la roja, el núcleo mata el proceso.</div>
+        <div id="giro" style="display:none;margin-top:0.8rem">
+          <button class="boton-fuga" id="fuga">Fuga de memoria: +16 MB</button>
+          <span class="nota" id="fugado"></span>
+        </div>
+      </div>
+
+      <div class="tarjeta ancha">
+        <h3>Procesos que veo (como ps -e, leyendo /proc)</h3>
+        <table id="procesos"></table>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const muestras = [];  // [uso, límite]
+
+    function tiempo(s) {
+      if (s < 60) return s + " s";
+      if (s < 3600) return Math.floor(s / 60) + " min";
+      return Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min";
+    }
+
+    function grafica() {
+      const c = $("grafica"), ctx = c.getContext("2d");
+      c.width = c.clientWidth * devicePixelRatio;
+      c.height = c.clientHeight * devicePixelRatio;
+      const w = c.width, h = c.height;
+      ctx.clearRect(0, 0, w, h);
+      if (!muestras.length) return;
+      const limite = muestras[muestras.length - 1][1];
+      const tope = Math.max(limite || 0, ...muestras.map(m => m[0])) * 1.1 || 1;
+      const y = v => h - v / tope * h;
+      if (limite) {
+        ctx.strokeStyle = "#D64545"; ctx.lineWidth = 2 * devicePixelRatio;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath(); ctx.moveTo(0, y(limite)); ctx.lineTo(w, y(limite)); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.strokeStyle = "#5B9BE6"; ctx.lineWidth = 3 * devicePixelRatio;
+      ctx.beginPath();
+      muestras.forEach((m, i) => {
+        const x = i / 59 * w;
+        i ? ctx.lineTo(x, y(m[0])) : ctx.moveTo(x, y(m[0]));
+      });
+      ctx.stroke();
+    }
+
+    async function actualizar() {
+      let d;
+      try { d = await (await fetch("/api/rayosx", { cache: "no-store" })).json(); }
+      catch (e) { $("donde").innerHTML = '<span class="aviso">Sin respuesta</span>'; return; }
+      $("donde").textContent = d.donde;
+      $("url").textContent = (d.url ? d.url + " · " : "") + "vivo desde hace " + tiempo(d.vivo_desde);
+      $("hostname").textContent = d.hostname;
+      $("pid").textContent = d.pid + " · " + d.ppid;
+      $("nucleo").textContent = d.nucleo;
+      $("distro").textContent = d.distribucion;
+      $("python").textContent = "Python " + d.python;
+      $("uid").textContent = d.uid;
+      $("cpu").textContent = d.cpus_visibles + " vistas · " +
+        (d.cuota_cpu === null ? "sin cuota" : d.cuota_cpu + " permitidas");
+      $("commit").textContent = d.commit || "(local)";
+      $("puerto").textContent = "Escucho en el puerto " + d.puerto;
+
+      const m = d.memoria, uso = m.uso_mb ?? d.rss_mb;
+      $("memoria").textContent = uso + " MB usados · límite " +
+        (m.limite_mb === null ? "ninguno" : m.limite_mb + " MB") + " (cgroup " + m.version + ")";
+      muestras.push([uso, m.limite_mb]);
+      if (muestras.length > 60) muestras.shift();
+      grafica();
+      $("fugado").textContent = d.fuga_mb ? "Retenidos a propósito: " + d.fuga_mb + " MB" : "";
+
+      $("procesos").innerHTML = d.procesos.map(p =>
+        `<tr class="${p.pid === d.pid ? "yo" : ""}"><td>${p.pid}</td><td>${p.orden.replace(/</g, "&lt;")}${p.pid === d.pid ? "   ← yo" : ""}</td></tr>`
+      ).join("");
+    }
+
+    // El botón de la fuga solo aparece con ?modo=giro
+    if (new URLSearchParams(location.search).get("modo") === "giro") {
+      $("giro").style.display = "block";
+      $("fuga").onclick = () => fetch("/api/fuga", { method: "POST" }).then(actualizar);
+    }
+
+    actualizar();
+    setInterval(actualizar, 2000);
+  </script>
+</body>
+</html>
